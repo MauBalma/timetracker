@@ -35,6 +35,14 @@ const periodTabs = $('period-tabs')
 const excludeMeToggle = $('exclude-me-toggle')
 const datesList = $('dates-list')
 const addDateBtn = $('add-date')
+const reportCard = $('report-card')
+const reportFrom = $('report-from')
+const reportTo = $('report-to')
+const reportClearBtn = $('report-clear')
+const reportCsvBtn = $('report-csv')
+const reportRange = $('report-range')
+const reportBody = $('report-body')
+const reportFoot = $('report-foot')
 
 const PX_PER_HOUR = 40
 const PX_PER_MIN = PX_PER_HOUR / 60
@@ -75,11 +83,27 @@ function setBusy(busy) {
   stopBtn.disabled  = busy || !openSession
 }
 
+// PostgREST caps each response (1000 rows by default on Supabase), so page
+// through everything; otherwise admins with a long history would get silently
+// truncated totals in the pie chart and the report.
+const SESSIONS_PAGE = 1000
+async function fetchAllSessions() {
+  let all = []
+  for (let from = 0; ; from += SESSIONS_PAGE) {
+    const { data, error } = await supabase
+      .from('sessions')
+      .select('id, started_at, ended_at, user_id')
+      .order('started_at', { ascending: false })
+      .order('id', { ascending: true }) // stable order across pages
+      .range(from, from + SESSIONS_PAGE - 1)
+    if (error) return { data: null, error }
+    all = all.concat(data)
+    if (data.length < SESSIONS_PAGE) return { data: all, error: null }
+  }
+}
+
 async function loadSessions() {
-  const { data, error } = await supabase
-    .from('sessions')
-    .select('id, started_at, ended_at, user_id')
-    .order('started_at', { ascending: false })
+  const { data, error } = await fetchAllSessions()
 
   if (error) {
     showError(error.message)
@@ -94,6 +118,7 @@ async function loadSessions() {
   renderSessions()
   renderWeek()
   renderTeamPie()
+  renderReport()
 }
 
 function startOfToday() {
@@ -178,6 +203,7 @@ function renderRunningState() {
         lastMinute = m
         renderWeek()
         renderTeamPie()
+        renderReport()
       } else {
         renderNowLine()
       }
@@ -962,6 +988,183 @@ excludeMeToggle.addEventListener('click', () => {
   excludeMeToggle.classList.toggle('on', excludeSelf)
   renderTeamPie()
 })
+
+// --- Admin report -----------------------------------------------------------
+// Hours per member over a chosen date range, with each member's share of the
+// range's total. Admin-only: the card stays hidden for everyone else, and RLS
+// only hands non-admins their own sessions anyway.
+
+const reportDateFmt = new Intl.DateTimeFormat(undefined, {
+  year: 'numeric', month: 'short', day: 'numeric'
+})
+
+// "12h 05m" — readable duration for the report.
+function formatHM(ms) {
+  const totalMin = Math.max(0, Math.round(ms / 60000))
+  const h = Math.floor(totalMin / 60)
+  const m = totalMin % 60
+  return `${h}h ${String(m).padStart(2, '0')}m`
+}
+
+// The [start, end) window the report covers, in ms, plus labels for each end.
+// Empty "From" → the first recorded session; empty "To" → now (end of today,
+// capped at the current moment). Picked dates are whole local days, inclusive.
+function reportWindow() {
+  const now = Date.now()
+  let start, startLabel
+  if (reportFrom.value) {
+    start = parseDateOnly(reportFrom.value).getTime()
+    startLabel = reportDateFmt.format(start)
+  } else {
+    const first = teamSessions.reduce(
+      (min, s) => Math.min(min, new Date(s.started_at).getTime()),
+      Infinity
+    )
+    start = Number.isFinite(first) ? first : now
+    startLabel = Number.isFinite(first)
+      ? `${reportDateFmt.format(first)} (first record)`
+      : 'the first record'
+  }
+
+  let end, endLabel
+  if (reportTo.value) {
+    const dayAfter = parseDateOnly(reportTo.value)
+    dayAfter.setDate(dayAfter.getDate() + 1)
+    end = Math.min(dayAfter.getTime(), now)
+    endLabel = reportDateFmt.format(parseDateOnly(reportTo.value))
+    if (dayAfter.getTime() > now) endLabel += ' (up to now)'
+  } else {
+    end = now
+    endLabel = `${reportDateFmt.format(now)} (today)`
+  }
+  return { start, end, startLabel, endLabel }
+}
+
+// Rows sorted by hours (desc), one per team member, including members with 0.
+// An open session counts up to now while it's plausibly real; once it has
+// been running longer than FORGOT_TO_STOP_HOURS it's treated as a forgotten
+// Start and left out (flagged on the row) so it can't inflate the totals.
+function computeReport() {
+  const { start, end, startLabel, endLabel } = reportWindow()
+  const now = Date.now()
+  const blank = () => ({ ms: 0, running: false, forgottenSince: null })
+  const byUser = new Map(users.map((u) => [u.user_id, blank()]))
+  if (end > start) {
+    for (const s of teamSessions) {
+      const ms = clippedMs(s, start, end)
+      if (ms <= 0) continue
+      const row = byUser.get(s.user_id) ?? blank()
+      byUser.set(s.user_id, row)
+      if (s.ended_at === null) {
+        const startedMs = new Date(s.started_at).getTime()
+        if (now - startedMs >= FORGOT_TO_STOP_HOURS * 3600000) {
+          row.forgottenSince = startedMs
+          continue
+        }
+        row.running = true
+      }
+      row.ms += ms
+    }
+  }
+  const totalMs = [...byUser.values()].reduce((acc, r) => acc + r.ms, 0)
+  const rows = [...byUser.entries()]
+    .map(([userId, r]) => ({
+      userId,
+      email: userEmail(userId),
+      ms: r.ms,
+      running: r.running,
+      forgottenSince: r.forgottenSince,
+      pct: totalMs > 0 ? (r.ms / totalMs) * 100 : 0
+    }))
+    .sort((a, b) => b.ms - a.ms || a.email.localeCompare(b.email))
+  return { start, end, startLabel, endLabel, rows, totalMs }
+}
+
+function renderReport() {
+  if (!isAdmin || users.length === 0) {
+    reportCard.hidden = true
+    return
+  }
+  reportCard.hidden = false
+
+  const r = computeReport()
+  const invalid = r.end <= r.start && (reportFrom.value || reportTo.value)
+  reportRange.classList.toggle('invalid', !!invalid)
+  reportRange.textContent = invalid
+    ? '“From” must be on or before “To” (and not in the future).'
+    : `${r.startLabel} → ${r.endLabel}`
+
+  reportBody.innerHTML = ''
+  reportFoot.innerHTML = ''
+  for (const row of r.rows) {
+    const tr = document.createElement('tr')
+    tr.innerHTML = `
+      <td class="member"></td>
+      <td>${formatHM(row.ms)}</td>
+      <td>${(row.ms / 3600000).toFixed(2)}</td>
+      <td><span class="pct-bar"><span style="width: ${row.pct.toFixed(1)}%"></span></span>${row.pct.toFixed(1)}%</td>`
+    if (row.ms === 0) tr.querySelectorAll('td').forEach((td) => td.classList.add('zero'))
+    // textContent so an email can't inject markup.
+    const member = tr.querySelector('.member')
+    member.textContent = row.userId === myUserId ? `${row.email} (me)` : row.email
+    if (row.running) {
+      member.insertAdjacentHTML('beforeend',
+        '<span class="running-tag" title="Includes a session that is still running, counted up to now">running</span>')
+    }
+    if (row.forgottenSince !== null) {
+      const since = reportDateFmt.format(row.forgottenSince)
+      member.insertAdjacentHTML('beforeend',
+        `<span class="forgotten-tag" title="This session was started on ${since} and never stopped. It's left out of the report until someone stops or edits it.">open since ${since} · excluded</span>`)
+    }
+    reportBody.appendChild(tr)
+  }
+  const foot = document.createElement('tr')
+  foot.innerHTML = `
+    <td>Total</td>
+    <td>${formatHM(r.totalMs)}</td>
+    <td>${(r.totalMs / 3600000).toFixed(2)}</td>
+    <td>${r.totalMs > 0 ? '100.0%' : '—'}</td>`
+  reportFoot.appendChild(foot)
+}
+
+function csvCell(v) {
+  const s = String(v)
+  return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s
+}
+
+function downloadReportCsv() {
+  const r = computeReport()
+  const toDateStr = (ms) => {
+    const d = new Date(ms)
+    const pad = (n) => String(n).padStart(2, '0')
+    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`
+  }
+  const from = reportFrom.value || toDateStr(r.start)
+  const to = reportTo.value || todayStr()
+  const lines = [
+    ['Member', 'Hours', '% of total'],
+    ...r.rows.map((row) => [row.email, (row.ms / 3600000).toFixed(2), row.pct.toFixed(1)]),
+    ['Total', (r.totalMs / 3600000).toFixed(2), r.totalMs > 0 ? '100.0' : '0.0']
+  ]
+  const csv = lines.map((l) => l.map(csvCell).join(',')).join('\n') + '\n'
+  const url = URL.createObjectURL(new Blob([csv], { type: 'text/csv' }))
+  const a = document.createElement('a')
+  a.href = url
+  a.download = `time-report_${from}_to_${to}.csv`
+  document.body.appendChild(a)
+  a.click()
+  a.remove()
+  URL.revokeObjectURL(url)
+}
+
+reportFrom.addEventListener('change', renderReport)
+reportTo.addEventListener('change', renderReport)
+reportClearBtn.addEventListener('click', () => {
+  reportFrom.value = ''
+  reportTo.value = ''
+  renderReport()
+})
+reportCsvBtn.addEventListener('click', downloadReportCsv)
 
 // --- Upcoming dates / countdown --------------------------------------------
 // Admins add target dates; every signed-in user sees how long until each.

@@ -600,6 +600,78 @@
     .date-edit .date-label-input { flex: 1; min-width: 160px; }
     .date-actions button + button { margin-left: 0.25rem; }
 
+    /* Admin report */
+    .report-controls {
+      display: flex;
+      gap: 0.75rem;
+      align-items: center;
+      flex-wrap: wrap;
+      margin-bottom: 0.5rem;
+    }
+    .report-controls label {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.4rem;
+      color: var(--text-muted);
+      font-size: 0.9rem;
+    }
+    .report-controls input {
+      font: inherit;
+      font-size: 0.9rem;
+      padding: 0.3rem 0.45rem;
+      border: 1px solid var(--border-strong);
+      border-radius: 4px;
+      background: var(--surface);
+      color: var(--text);
+    }
+    .report-range {
+      margin: 0 0 0.5rem;
+      color: var(--text-muted);
+      font-size: 0.9rem;
+    }
+    .report-range.invalid { color: var(--danger); }
+    table.report th:not(:first-child),
+    table.report td:not(:first-child) { text-align: right; white-space: nowrap; }
+    table.report td.member { overflow-wrap: anywhere; }
+    table.report td.zero { color: var(--text-subtle); }
+    table.report tfoot td {
+      border-top: 2px solid var(--border-strong);
+      border-bottom: none;
+      font-weight: 600;
+    }
+    table.report .pct-bar {
+      display: inline-block;
+      width: 60px;
+      height: 6px;
+      margin-right: 0.5rem;
+      border-radius: 3px;
+      background: var(--surface-2);
+      vertical-align: middle;
+      overflow: hidden;
+    }
+    table.report .pct-bar span {
+      display: block;
+      height: 100%;
+      background: var(--primary);
+    }
+    .forgotten-tag {
+      display: inline-block;
+      margin-left: 0.5rem;
+      padding: 0.05rem 0.5rem;
+      font-size: 0.65rem;
+      font-weight: 600;
+      background: var(--warning-bg);
+      color: var(--warning-text);
+      border-radius: 999px;
+      vertical-align: middle;
+      white-space: nowrap;
+    }
+    .report-hint {
+      margin: 0.5rem 0 0;
+      color: var(--text-subtle);
+      font-size: 0.78rem;
+    }
+
     .running-tag {
       display: inline-block;
       margin-left: 0.5rem;
@@ -700,6 +772,32 @@
         <svg id="team-pie" viewBox="0 0 100 100" width="180" height="180" aria-label="Team hours pie chart"></svg>
         <ul class="team-legend" id="team-legend"></ul>
       </div>
+    </div>
+
+    <div class="card" id="report-card" hidden>
+      <div class="section-header">
+        <h2>Report</h2>
+        <button id="report-csv" class="small" title="Download this report as a CSV file">Download CSV</button>
+      </div>
+      <div class="report-controls">
+        <label>From <input type="date" id="report-from"></label>
+        <label>To <input type="date" id="report-to"></label>
+        <button id="report-clear" class="small">Clear</button>
+      </div>
+      <p class="report-range" id="report-range"></p>
+      <table class="report">
+        <thead>
+          <tr>
+            <th>Member</th>
+            <th>Time</th>
+            <th>Hours</th>
+            <th>% of total</th>
+          </tr>
+        </thead>
+        <tbody id="report-body"></tbody>
+        <tfoot id="report-foot"></tfoot>
+      </table>
+      <p class="report-hint">Empty “From” = since the first recorded session · empty “To” = through today · both dates are inclusive · running sessions count up to now, unless they've been open over 12h (likely a forgotten Stop) — those are excluded</p>
     </div>
 
     <div class="card">
